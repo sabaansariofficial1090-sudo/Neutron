@@ -29,7 +29,12 @@ public class NeutronService extends AccessibilityService implements RecognitionL
     private static final String PRIVATE_WORDS =
         ".*\\b(pay|payment|paytm|gpay|phonepe|bank|banking|upi|otp|password|pin|cvv|wallet|photo|photos|gallery)\\b.*";
     private static final String[] BLOCKED_APPS = {"pay", "paisa", "bank", "upi", "bhim", "wallet",
-        "cash", "yono", "sbi", "hdfc", "kotak", "axis", "dreamplug", "photos", "gallery"};
+        "cash", "yono", "sbi", "hdfc", "kotak", "axis", "dreamplug", "photos", "gallery", "phonepe", "mobikwik", "freecharge", "icici",
+        "bajaj", "groww", "zerodha", "upstox", "imobile"};
+    // Tap, type and scroll work ONLY inside these apps
+    private static final List<String> SAFE_APPS = Arrays.asList("com.whatsapp", "com.whatsapp.w4b",
+        "com.instagram.android", "com.facebook.katana", "com.google.android.youtube",
+        "com.twitter.android", "org.telegram.messenger", "com.snapchat.android", "com.openai.chatgpt");
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -275,11 +280,22 @@ public class NeutronService extends AccessibilityService implements RecognitionL
     // ---------- Screen control (never inside private apps) ----------
     private AccessibilityNodeInfo screen() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || blockedApp(String.valueOf(root.getPackageName()))) {
+        if (root == null || !SAFE_APPS.contains(String.valueOf(root.getPackageName())) || sensitive(root)) {
             sorry("I cannot control this screen.");
             return null;
         }
         return root;
+    }
+
+    // True if a payment, PIN or password screen is visible, even inside a safe app
+    private boolean sensitive(AccessibilityNodeInfo n) {
+        String s = (n.getText() + " " + n.getContentDescription()).toLowerCase(Locale.ROOT).replace('\n', ' ');
+        if (n.isPassword() || s.matches(".*\\b(upi|cvv|otp|pin|password|payment|pay now|send money|net banking)\\b.*")) return true;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo c = n.getChild(i);
+            if (c != null && sensitive(c)) return true;
+        }
+        return false;
     }
 
     private void tap(String word) {
