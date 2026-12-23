@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.taimoor.neutron'
+    namespace 'com.neutron.app'
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.taimoor.neutron"
+        applicationId "com.neutron.app"
         minSdk 26
         targetSdk 35
         versionCode 1
