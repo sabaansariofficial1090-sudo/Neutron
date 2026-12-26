@@ -21,6 +21,15 @@ public class MainActivity extends Activity {
             Manifest.permission.CALL_PHONE}, 1));
         button("2. Turn on Neutron in Accessibility",
             () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        EditText key = new EditText(this);
+        key.setHint("Paste Groq API key");
+        key.setInputType(129);
+        layout.addView(key);
+        button("Save API key", () -> {
+            getSharedPreferences("n", MODE_PRIVATE).edit().putString("key", key.getText().toString().trim()).apply();
+            key.setText("");
+            Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+        });
         EditText input = new EditText(this);
         input.setHint("Try: Neutron open YouTube");
         layout.addView(input);
