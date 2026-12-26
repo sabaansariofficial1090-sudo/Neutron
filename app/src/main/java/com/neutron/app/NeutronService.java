@@ -401,4 +401,162 @@ public class NeutronService extends AccessibilityService {
         });
     }
 
-    private void message
+    private void message(String name, String text) {
+        String[] p = contact(name.replaceAll(" on whats ?app$", ""));
+        if (p == null) return;
+        String num = p[1].replaceAll("[^0-9+]", "");
+        if (num.startsWith("+")) num = num.substring(1);
+        else {
+            num = num.replaceFirst("^0+", "");
+            if (num.length() == 10) num = "91" + num;
+        }
+        String url = "https://wa.me/" + num + "?text=" + Uri.encode(text);
+        confirm("WhatsApp " + p[0] + ":\n" + text, () -> {
+            if (go(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.whatsapp")))
+                pressSend(text, job, 10);
+        });
+    }
+
+    private void pressSend(String text, int id, int tries) {
+        h.postDelayed(() -> {
+            if (id != job) return;
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && "com.whatsapp".contentEquals(root.getPackageName())) {
+                List<AccessibilityNodeInfo> box = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/entry");
+                List<AccessibilityNodeInfo> send = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send");
+                if (!box.isEmpty() && !send.isEmpty() && text.contentEquals(String.valueOf(box.get(0).getText()))) {
+                    if (send.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK)) say("Message sent, sir");
+                    else sorry("I cannot press send.");
+                    return;
+                }
+            }
+            if (tries > 0) pressSend(text, id, tries - 1);
+            else sorry("I cannot send it. Please check WhatsApp.");
+        }, 800);
+    }
+
+    private void askAi(String q) {
+        if (go(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, q).setPackage("com.openai.chatgpt")))
+            say("Please check and press send, sir");
+    }
+
+    private void alarm(Matcher m) {
+        int hour = Integer.parseInt(m.group(1));
+        int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        if (m.group(3) != null) hour = hour % 12 + (m.group(3).startsWith("p") ? 12 : 0);
+        if (hour > 23 || min > 59) { sorry("that time is not valid."); return; }
+        if (go(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hour)
+                .putExtra(AlarmClock.EXTRA_MINUTES, min).putExtra(AlarmClock.EXTRA_SKIP_UI, true)))
+            say(String.format(Locale.US, "Alarm set for %d:%02d", hour, min));
+    }
+
+    private void torch(boolean on) {
+        try {
+            CameraManager cm = getSystemService(CameraManager.class);
+            cm.setTorchMode(cm.getCameraIdList()[0], on);
+        } catch (Exception e) { sorry("I cannot use the torch."); }
+    }
+
+    // ---------- Screen control (never inside private apps) ----------
+    private AccessibilityNodeInfo screen() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || !SAFE_APPS.contains(String.valueOf(root.getPackageName())) || sensitive(root)) {
+            sorry("I cannot control this screen.");
+            return null;
+        }
+        return root;
+    }
+
+    // True if a payment, PIN or password screen is visible, even inside a safe app
+    private boolean sensitive(AccessibilityNodeInfo n) {
+        String s = (n.getText() + " " + n.getContentDescription()).toLowerCase(Locale.ROOT).replace('\n', ' ');
+        if (n.isPassword() || s.matches(".*\\b(upi|cvv|otp|pin|password|payment|pay now|send money|net banking)\\b.*")) return true;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo c = n.getChild(i);
+            if (c != null && sensitive(c)) return true;
+        }
+        return false;
+    }
+
+    private void tap(String word) {
+        AccessibilityNodeInfo root = screen();
+        if (root == null) return;
+        if (word.matches(".*\\b(buy|order|purchase|delete)\\b.*")) { sorry("please do that yourself."); return; }
+        for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(word))
+            for (AccessibilityNodeInfo x = n; x != null; x = x.getParent())
+                if (x.isClickable() && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+        sorry("I cannot find " + word);
+    }
+
+    private void type(String text) {
+        AccessibilityNodeInfo root = screen();
+        if (root == null) return;
+        AccessibilityNodeInfo box = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (box == null || box.isPassword()) { sorry("tap a normal text box first."); return; }
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+    }
+
+    private void scroll(boolean down) {
+        AccessibilityNodeInfo root = screen();
+        if (root != null && !scroll(root, down)) sorry("I cannot scroll here.");
+    }
+
+    private boolean scroll(AccessibilityNodeInfo n, boolean down) {
+        if (n.isScrollable() && n.performAction(down ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) return true;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo c = n.getChild(i);
+            if (c != null && scroll(c, down)) return true;
+        }
+        return false;
+    }
+
+    // ---------- Confirm panel ----------
+    private void confirm(String question, Runnable yes) {
+        closePanel();
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(40, 40, 40, 40);
+        l.setBackgroundColor(0xFF1E1E2E);
+        TextView q = new TextView(this);
+        q.setText(question);
+        q.setTextColor(Color.WHITE);
+        q.setTextSize(18);
+        Button ok = new Button(this), no = new Button(this);
+        ok.setText("Yes");
+        no.setText("No");
+        ok.setOnClickListener(v -> { closePanel(); yes.run(); });
+        no.setOnClickListener(v -> closePanel());
+        l.addView(q);
+        l.addView(ok);
+        l.addView(no);
+        WindowManager.LayoutParams p = params(-1, -2);
+        p.gravity = Gravity.BOTTOM;
+        wm.addView(l, p);
+        panel = l;
+        pending = yes;
+        say("Please confirm, sir");
+    }
+
+    private void closePanel() {
+        pending = null;
+        if (panel != null) { wm.removeView(panel); panel = null; }
+    }
+
+    @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+    @Override public void onInterrupt() {}
+
+    @Override
+    public void onDestroy() {
+        alive = false;
+        h.removeCallbacksAndMessages(null);
+        closePanel();
+        if (logo != null) wm.removeView(logo);
+        if (voice != null) voice.shutdown();
+        self = null;
+        super.onDestroy();
+    }
+}
