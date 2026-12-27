@@ -35,7 +35,7 @@ import org.vosk.Recognizer;
 public class NeutronService extends AccessibilityService {
     static NeutronService self;
     private static final String PRIVATE_WORDS =
-        ".*\\b(pay|payment|paytm|gpay|phonepe|bank|banking|upi|otp|password|pin|cvv|wallet|photo|photos|gallery)\\b.*";
+        ".*\\b(pay|payment|paytm|gpay|phonepe|bank|banking|upi|otp|password|pin|cvv|wallet|photo|photos|gallery|google pay|phone pe|balance|rupees?|rupaye|paise|atm|net ?banking)\\b.*";
     private static final String[] BLOCKED_APPS = {"pay", "paisa", "bank", "upi", "bhim", "wallet",
         "cash", "yono", "sbi", "hdfc", "kotak", "axis", "dreamplug", "photos", "gallery", "phonepe", "mobikwik", "freecharge", "icici",
         "bajaj", "groww", "zerodha", "upstox", "imobile"};
@@ -51,7 +51,8 @@ public class NeutronService extends AccessibilityService {
     private TextToSpeech voice;
     private volatile boolean alive = true, wake = true, tapped, followUp;
     private boolean aiPass;
-    private String memo;
+    private String memo, textTo, textApp;
+    private static final String APPS = "(instagram|insta|facebook|messenger|telegram|snapchat|twitter|whats ?app|what's ?app)";
     private int turn;
     private Runnable pending;
     private int job;
@@ -77,6 +78,7 @@ public class NeutronService extends AccessibilityService {
         p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         wm.addView(logo, p);
         new Thread(this::mic).start();
+        Toast.makeText(this, "Neutron v7 ready", Toast.LENGTH_LONG).show();
     }
 
     private WindowManager.LayoutParams params(int w, int height) {
@@ -155,7 +157,7 @@ public class NeutronService extends AccessibilityService {
                 add(clip, chunk);
                 len++;
                 if (rms > floor * 2 + 250) { quiet = 0; spoke = true; } else quiet++;
-                if ((spoke && quiet >= 6) || (!spoke && len >= 30) || len >= 100) {
+                if ((spoke && quiet >= 5) || (!spoke && len >= 30) || len >= 100) {
                     if (spoke || !forced) send(clip.toByteArray(), forced);
                     clip = null;
                     recent.clear();
@@ -218,7 +220,10 @@ public class NeutronService extends AccessibilityService {
                 o.write("\r\n--x--\r\n".getBytes());
                 String text = new JSONObject(post("audio/transcriptions",
                     "multipart/form-data; boundary=x", o.toByteArray())).getString("text");
-                h.post(() -> run(forced ? "neutron " + text : text));
+                h.post(() -> {
+                    Toast.makeText(this, "Heard: " + text, Toast.LENGTH_LONG).show();
+                    run(forced ? "neutron " + text : text);
+                });
             } catch (Exception e) {
                 h.post(() -> sorry("I cannot reach the server. Check the internet and API key."));
             }
@@ -234,10 +239,14 @@ public class NeutronService extends AccessibilityService {
                 String rules = "You are Neutron, a phone assistant. The user speaks English or Hinglish and speech-to-text may contain mistakes. "
                     + "To act, reply with up to 3 lines, each exactly one of: open APP | call NAME | send MESSAGE to NAME | ask ai QUESTION | "
                     + "search QUERY | torch on | torch off | volume up | volume down | go back | go home | scroll up | scroll down | "
-                    + "tap LABEL | type TEXT | set alarm for H:MM am. 'text', 'message' or 'whatsapp' someone means send. "
+                    + "tap LABEL | type TEXT | set alarm for H:MM am. 'text', 'message' or 'whatsapp' someone means send. If the user names instagram, facebook, telegram, snapchat or twitter, add ' on APPNAME' after NAME. "
                     + "Write names in English letters. Put a send or call line last. Never do payments or banking. "
                     + "If a detail such as the message text is missing, or the user is just asking or chatting, reply with one line: "
-                    + "say: your short English answer or question. No other words.";
+                    + "say: your short English answer or question. No other words. Examples: "
+                    + "'naman ko bolo main aa raha hoon' = send main aa raha hoon to naman. "
+                    + "'mummy ko phone lagao' = call mummy. 'light jala do' = torch on. "
+                    + "'awaaz badhao' = volume up. 'subah 7 baje utha dena' = set alarm for 7:00 am. "
+                    + "'gaane sunao' = open youtube. 'piche jao' = go back. 'chatgpt se recipe pucho' = ask ai recipe. 'biryani ki recipe dhundo' = search biryani recipe. Contact names can be ordinary words such as Will, May or Joy. If it is song lyrics or film dialogue, reply: ignore.";
                 JSONArray msgs = new JSONArray().put(new JSONObject().put("role", "system").put("content", rules));
                 if (before != null) msgs.put(new JSONObject().put("role", "user").put("content", before));
                 msgs.put(new JSONObject().put("role", "user").put("content", command));
@@ -247,6 +256,7 @@ public class NeutronService extends AccessibilityService {
                     .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim();
                 h.post(() -> {
                     if (my != turn) return;
+                    if (a.equalsIgnoreCase("ignore")) return;
                     if (a.toLowerCase(Locale.ROOT).startsWith("say:")) {
                         String reply = a.substring(4).trim();
                         if (reply.endsWith("?")) {
@@ -290,6 +300,15 @@ public class NeutronService extends AccessibilityService {
         if (!t.matches(".*\\bneutron\\b.*")) return;
         String c = t.replaceFirst("^((wake up|hello|hey|ok|okay|please|neutron|jaago|jago|utho)( |$))+", "")
             .replaceAll("\\bneutron\\b", "").replaceAll("( please)+$", "").replaceAll("\\s+", " ").trim();
+        if (textTo != null && !aiPass) {
+            String who = textTo, body = t.replaceFirst("^neutron ", "");
+            textTo = null;
+            if (!c.equals("stop") && !c.equals("cancel")) {
+                if (body.matches(PRIVATE_WORDS)) sorry("I cannot send private data.");
+                else { turn++; job++; deliver(textApp, who, body); }
+                return;
+            }
+        }
         if (!aiPass) {
             turn++;
             if (memo != null && !c.equals("stop") && !c.equals("cancel")) {
@@ -300,16 +319,62 @@ public class NeutronService extends AccessibilityService {
         if (c.isEmpty()) { followUp = true; say("Yes sir"); return; }
         if (pending != null && c.equals("yes")) { Runnable y = pending; closePanel(); y.run(); return; }
         if (c.equals("no")) { closePanel(); return; }
-        if (c.equals("stop") || c.equals("cancel")) { memo = null; job++; closePanel(); say("Stopped, sir"); return; }
+        if (c.equals("stop") || c.equals("cancel")) { memo = null; textTo = null; job++; closePanel(); say("Stopped, sir"); return; }
         if (c.matches(PRIVATE_WORDS)) { sorry("I cannot touch payments or private data."); return; }
         job++;
         closePanel();
+        c = local(c).replaceFirst("^(chat ?gpt|gemini|claude) se (.+) (?:pucho|poocho|puchho)$", "$2 $1 se pucho");
         Matcher m;
+        String ai = "(chat ?gpt|gpt|gemini|claude|perplexity|deepseek|ai)";
+        if ((m = match("(?:ask|text|message|tell) " + ai + " (?:that )?(.+)", c)) != null
+                || (m = match(ai + " (?:se|ko) (?:pucho|poocho|puchho|bolo|likho|message karo|text karo|bhejo) (?:ki )?(.+)", c)) != null) {
+            askAi(m.group(1), m.group(2));
+            return;
+        }
+        if ((m = match("(?:send |text |message )(.+) to " + ai, c)) != null
+                || (m = match("(.+) " + ai + " ko (?:bhejo|bhej do|likho)", c)) != null
+                || (m = match("(.+) " + ai + " se (?:pucho|poocho|puchho)", c)) != null) {
+            askAi(m.group(2), m.group(1));
+            return;
+        }
+        if ((m = match("youtube search (.+)", c)) != null) {
+            go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(m.group(1)))));
+            return;
+        }
+        if ((m = match("remember (?:that )?(.+?) (?:means|is) (.+)", c)) != null) {
+            getSharedPreferences("n", MODE_PRIVATE).edit().putString("alias_" + m.group(1), m.group(2)).apply();
+            say("I will remember that " + m.group(1) + " means " + m.group(2) + ", sir");
+            return;
+        }
+        String verbs = "(?:send (?:a )?(?:message|msg|text) to|text(?: to)?|message(?: to)?|msg(?: to)?|whatsapp to)";
+        String who = null, app = null, body = null;
+        if ((m = match(verbs + " (.{1,40}?) (?:in|on|via) " + APPS + "(?: (?:saying|that))?(?: (.+))?", c)) != null) {
+            who = m.group(1); app = m.group(2); body = m.group(3);
+        } else if ((m = match(verbs + " (\\S+)(?: (?:saying|that))?(?: (.+))?", c)) != null
+                || (m = match("(\\S+) ko (?:message|msg|text) (?:karo|bhejo|bhej do|kar do)(?: (.+))?", c)) != null) {
+            who = m.group(1); body = m.group(2);
+        }
+        if (who != null) {
+            if (body != null) deliver(app, who, body);
+            else {
+                textTo = who;
+                textApp = app;
+                followUp = true;
+                say("What should I send to " + who + ", sir?");
+            }
+            return;
+        }
+        if ((m = match("send (.+) to (.{1,40}?) (?:in|on|via) " + APPS, c)) != null) { deliver(m.group(3), m.group(2), m.group(1)); return; }
+        if ((m = match("(video )?call (?:to )?(.+?)(?: (?:in|on|via) " + APPS + ")?", c)) != null) {
+            String target = m.group(3);
+            if (target == null && m.group(1) == null) call(m.group(2));
+            else if (target == null || target.startsWith("what")) whatsappCall(m.group(2), m.group(1) != null);
+            else social(target, m.group(2), null);
+            return;
+        }
         if ((m = match("(?:open (?!notification|recent|my notification)(.+)|(.+) (?:kholo|khol do|chalu karo|chalao))", c)) != null) open(m.group(1) != null ? m.group(1) : m.group(2));
-        else if ((m = match("call (?:to )?(.+)", c)) != null) call(m.group(1));
-        else if (aiPass && (m = match("send (.+) to (.+)", c)) != null) message(m.group(2), m.group(1));
+        else if ((m = match("send (.+) to (.+)", c)) != null) message(m.group(2), m.group(1));
         else if (aiPass && (m = match("message (.+?) (?:saying|that) (.+)", c)) != null) message(m.group(1), m.group(2));
-        else if ((m = match("ask (?:chat ?gpt|ai) (.+)", c)) != null) askAi(m.group(1));
         else if ((m = match("search (?:for )?(.+)", c)) != null)
             go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(m.group(1)))));
         else if ((m = match("set (?:an )?alarm (?:for |at )?(\\d{1,2})[: ]?(\\d{2})? ?(a ?m|p ?m)?", c)) != null) alarm(m);
@@ -329,7 +394,7 @@ public class NeutronService extends AccessibilityService {
         else if ((m = match("type (.+)", c)) != null) type(m.group(1));
         else if (c.equals("scroll down") || c.equals("scroll up")) scroll(c.endsWith("down"));
         else if (!aiPass) understand(c);
-        else sorry("I cannot do that yet.");
+        else sorry("I did not understand " + c);
     }
 
     private static Matcher match(String regex, String s) {
@@ -367,7 +432,12 @@ public class NeutronService extends AccessibilityService {
     }
 
     // Returns {name, number}, or null after telling the user why
-    private String[] contact(String name) {
+    private String alias(String name) {
+        return getSharedPreferences("n", MODE_PRIVATE).getString("alias_" + name, name);
+    }
+
+    private String[] contact(String spoken) {
+        String name = alias(spoken);
         if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             sorry("I need contacts permission."); return null;
         }
@@ -433,12 +503,132 @@ public class NeutronService extends AccessibilityService {
             else sorry("I need phone permission.");
         };
         String found = p[0].toLowerCase(Locale.ROOT);
-        if (found.equals(name) || found.startsWith(name + " ")) { say("Calling " + p[0]); dial.run(); }
+        String real = alias(name);
+        if (found.equals(real) || found.startsWith(real + " ")) { say("Calling " + p[0]); dial.run(); }
         else confirm("Call " + p[0] + "\n" + p[1], dial);
     }
 
+    private void deliver(String app, String name, String text) {
+        if (app == null || app.startsWith("what")) message(name, text);
+        else social(app, name, text);
+    }
+
+    // WhatsApp stores a "call" row on each contact, which starts the call directly
+    private void whatsappCall(String spoken, boolean video) {
+        String name = alias(spoken);
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            sorry("I need contacts permission."); return;
+        }
+        String mime = "vnd.android.cursor.item/vnd.com.whatsapp." + (video ? "video.call" : "voip.call");
+        Map<String, Long> found = new LinkedHashMap<>();
+        try (Cursor r = getContentResolver().query(android.provider.ContactsContract.Data.CONTENT_URI,
+                new String[]{"_id", "display_name"}, "mimetype=? AND display_name LIKE ?",
+                new String[]{mime, "%" + name + "%"}, null)) {
+            while (r != null && r.moveToNext()) found.putIfAbsent(r.getString(1), r.getLong(0));
+        }
+        String pick = null;
+        for (String n : found.keySet()) if (n.equalsIgnoreCase(name)) pick = n;
+        boolean exact = pick != null;
+        if (pick == null && found.size() == 1) pick = found.keySet().iterator().next();
+        if (pick == null) { sorry(found.isEmpty() ? "I cannot find " + name + " on WhatsApp." : "say the full name."); return; }
+        Intent i = new Intent(Intent.ACTION_VIEW).setPackage("com.whatsapp")
+            .setDataAndType(Uri.parse("content://com.android.contacts/data/" + found.get(pick)), mime);
+        if (exact) { say("Calling " + pick + " on WhatsApp"); go(i); }
+        else confirm("WhatsApp call " + pick, () -> go(i));
+    }
+
+    // Other apps: search the name, open the chat, then ask before sending or calling
+    private void social(String app, String spoken, String text) {
+        String name = alias(spoken);
+        String pkg = app.startsWith("insta") ? "com.instagram.android"
+            : app.equals("facebook") || app.equals("messenger") ? "com.facebook.orca"
+            : app.equals("telegram") ? "org.telegram.messenger"
+            : app.equals("snapchat") ? "com.snapchat.android" : "com.twitter.android";
+        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null) { sorry(app + " is not installed."); return; }
+        if (go(i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))) stage(pkg, name, text, 0, job, 12);
+    }
+
+    private void stage(String pkg, String name, String text, int step, int id, int tries) {
+        h.postDelayed(() -> {
+            if (id != job) return;
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            boolean done = false;
+            if (root != null && pkg.contentEquals(root.getPackageName())) {
+                if (sensitive(root)) { sorry("I will not touch this screen."); return; }
+                if (step == 0) {
+                    done = click(find(root, "search"));
+                    if (!done) click(find(root, "message", "messages", "messenger", "direct", "chats"));
+                } else if (step == 1) {
+                    done = fill(editBox(root), name);
+                } else if (step == 2) {
+                    for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(name))
+                        if (!n.isEditable() && click(n)) { done = true; break; }
+                } else if (text == null) {
+                    if (find(root, "audio call", "voice call", "start audio call", "call") != null) {
+                        confirm("Call on this screen? Check the name first.", () -> {
+                            AccessibilityNodeInfo now = getRootInActiveWindow();
+                            if (now != null && pkg.contentEquals(now.getPackageName()))
+                                click(find(now, "audio call", "voice call", "start audio call", "call"));
+                        });
+                        return;
+                    }
+                } else if (step == 3) {
+                    done = fill(editBox(root), text);
+                } else {
+                    confirm("Send \"" + text + "\" to this chat? Check the name first.", () -> {
+                        AccessibilityNodeInfo now = getRootInActiveWindow();
+                        if (now == null || !pkg.contentEquals(now.getPackageName()) || !click(find(now, "send")))
+                            sorry("I cannot press send.");
+                    });
+                    return;
+                }
+            }
+            if (done) stage(pkg, name, text, step + 1, id, 12);
+            else if (tries > 0) stage(pkg, name, text, step, id, tries - 1);
+            else sorry("I cannot finish this in the app. Please do it yourself.");
+        }, 900);
+    }
+
+    private static AccessibilityNodeInfo find(AccessibilityNodeInfo n, String... words) {
+        for (CharSequence label : new CharSequence[]{n.getText(), n.getContentDescription(), n.getHintText()}) {
+            if (label == null) continue;
+            String l = label.toString().toLowerCase(Locale.ROOT).trim();
+            for (String w : words) if (l.equals(w) || (w.equals("search") && l.startsWith(w))) return n;
+        }
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo child = n.getChild(i);
+            AccessibilityNodeInfo hit = child == null ? null : find(child, words);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo editBox(AccessibilityNodeInfo n) {
+        if (n.isEditable() && !n.isPassword()) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo child = n.getChild(i);
+            AccessibilityNodeInfo hit = child == null ? null : editBox(child);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static boolean click(AccessibilityNodeInfo n) {
+        for (; n != null; n = n.getParent())
+            if (n.isClickable()) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        return false;
+    }
+
+    private static boolean fill(AccessibilityNodeInfo box, String text) {
+        if (box == null) return false;
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        return box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+    }
+
     private void message(String name, String text) {
-        String[] p = contact(name.replaceAll(" on whats ?app$", ""));
+        String[] p = contact(name.replaceAll(" (?:on|in) what'?s ?app$", ""));
         if (p == null) return;
         String num = p[1].replaceAll("[^0-9+]", "");
         if (num.startsWith("+")) num = num.substring(1);
@@ -471,10 +661,60 @@ public class NeutronService extends AccessibilityService {
         }, 800);
     }
 
-    private void askAi(String q) {
+    private void askAi(String ai, String q) {
+        String pkg = ai.equals("gemini") ? "com.google.android.apps.bard"
+            : ai.equals("claude") ? "com.anthropic.claude"
+            : ai.equals("perplexity") ? "ai.perplexity.app.android"
+            : ai.equals("deepseek") ? "com.deepseek.chat" : "com.openai.chatgpt";
         if (go(new Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, q).setPackage("com.openai.chatgpt")))
-            say("Please check and press send, sir");
+                .putExtra(Intent.EXTRA_TEXT, q).setPackage(pkg))) pressAiSend(pkg, job, 10);
+    }
+
+    private void pressAiSend(String pkg, int id, int tries) {
+        h.postDelayed(() -> {
+            if (id != job) return;
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && pkg.contentEquals(root.getPackageName())
+                    && click(find(root, "send", "send message", "send prompt", "submit"))) say("Sent, sir");
+            else if (tries > 0) pressAiSend(pkg, id, tries - 1);
+            else sorry("please press send yourself.");
+        }, 800);
+    }
+
+    // Common Hinglish and mis-heard phrases, handled without any AI call
+    private static String local(String c) {
+        c = c.replaceAll("\\b(utube|you tube|yutub)\\b", "youtube").replaceAll("\\b(watsapp|whatsap|watsap|whats app|what's app|what sapp)\\b", "whatsapp")
+            .replaceAll("^(insta|instant gram)\\b", "instagram").replaceAll("\\b(on|in) insta\\b", "$1 instagram");
+        String do_ = "(?: karo| kar do| kardo| lagao| laga do| kar)";
+        String[][] rules = {
+            {"(\\S+) (?:ko|se) video call" + do_, "video call $1"},
+            {"(\\S+) ko whatsapp (?:pe |par )?call" + do_, "call $1 on whatsapp"},
+            {"whatsapp (?:pe |par )(\\S+) ko call" + do_, "call $1 on whatsapp"},
+            {"(\\S+) ko (?:call|phone)" + do_, "call $1"},
+            {"(\\S+) ko (?:insta|instagram) (?:pe |par )(.+?) (?:bhejo|bhej do|message karo)", "send $2 to $1 on instagram"},
+            {"(\\S+) ko (?:message|msg) (?:bhejo|karo|bhej do) (?:ki )?(.+)", "send $2 to $1"},
+            {"(\\S+) ko bol do (?:ki )?(.+)", "send $2 to $1"},
+            {"(\\S+) ko (.+?) (?:message karo|message bhejo|bhejo|bhej do)", "send $2 to $1"},
+            {"(?:google (?:pe |par )?)?youtube (?:pe |par )?(.+?) search" + do_ + "?", "youtube search $1"},
+            {"search (.+) on youtube", "youtube search $1"},
+            {"(?:google search|google pe|search karo|search kar do) (?:for )?(.+?)(?: search" + do_ + "?)?", "search $1"},
+            {"(.+) search(?: karo| kar do| kardo| kar)", "search $1"},
+            {"(.+) (?:kholo|khol do|chalu karo|chalu kar|open karo|open kar do)", "open $1"},
+            {"(?:turn on (?:torch|flashlight)|(?:torch|flashlight|flash light|light) (?:on|chalu|jala).*)", "torch on"},
+            {"(?:turn off (?:torch|flashlight)|(?:torch|flashlight|flash light|light) (?:off|band|bujha).*)", "torch off"},
+            {"(?:increase volume|(?:volume|volum|awaaz|sound) .*(?:up|badha|increase|high).*)", "volume up"},
+            {"(?:decrease volume|(?:volume|volum|awaaz|sound) .*(?:down|kam|decrease|low).*)", "volume down"},
+            {"(?:back(?: karo| jao)?|wapas (?:jao|chalo|karo)|(?:piche|peeche) jao)", "go back"},
+            {"home(?: screen)?(?: pe)? (?:jao|karo)", "go home"},
+            {"(?:ruko|ruk jao|rehne do|band karo)", "stop"}};
+        for (String[] r : rules)
+            if (c.matches(r[0])) return c.replaceFirst("^(?:" + r[0] + ")$", r[1]);
+        Matcher t = Pattern.compile("(\\d{1,2})(?:[: ](\\d{2}))?").matcher(c);
+        if (c.matches(".*\\b(alarm|alram)\\b.*") && c.matches(".*\\b(baje|subah|raat|shaam)\\b.*") && t.find()) {
+            String min = t.group(2) != null ? t.group(2) : c.contains("saade") ? "30" : "00";
+            return "set alarm for " + t.group(1) + ":" + min + (c.matches(".*\\b(raat|shaam|dopahar|pm)\\b.*") ? " pm" : " am");
+        }
+        return c;
     }
 
     private void alarm(Matcher m) {
