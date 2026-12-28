@@ -49,9 +49,11 @@ public class NeutronService extends AccessibilityService {
     private TextView logo;
     private View panel;
     private TextToSpeech voice;
-    private volatile boolean alive = true, wake = true, tapped, followUp;
+    private volatile boolean alive = true, wake = true, tapped, followUp, capturing, finishNow;
     private boolean aiPass;
     private String memo, textTo, textApp;
+    private volatile boolean asleep;
+    private final List<JSONObject> talk = new ArrayList<>();
     private static final String APPS = "(instagram|insta|facebook|messenger|telegram|snapchat|twitter|whats ?app|what's ?app)";
     private int turn;
     private Runnable pending;
@@ -68,7 +70,11 @@ public class NeutronService extends AccessibilityService {
         logo.setTextColor(Color.WHITE);
         logo.setGravity(Gravity.CENTER);
         paint(false);
-        logo.setOnClickListener(v -> tapped = true);
+        logo.setOnClickListener(v -> {
+            voice.stop();
+            if (capturing) finishNow = true;   // tap again: answer immediately
+            else tapped = true;
+        });
         logo.setOnLongClickListener(v -> {
             wake = !wake;
             say(wake ? "Wake mode on" : "Wake mode off");
@@ -77,8 +83,10 @@ public class NeutronService extends AccessibilityService {
         WindowManager.LayoutParams p = params(150, 150);
         p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         wm.addView(logo, p);
+        asleep = getSharedPreferences("n", MODE_PRIVATE).getBoolean("sleep", false);
+        if (asleep) logo.setVisibility(View.GONE);
         new Thread(this::mic).start();
-        Toast.makeText(this, "Neutron v7 ready", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Neutron v10 ready", Toast.LENGTH_LONG).show();
     }
 
     private WindowManager.LayoutParams params(int w, int height) {
@@ -109,7 +117,7 @@ public class NeutronService extends AccessibilityService {
                 new File(dir, ".ok").createNewFile();
             }
             Model model = new Model(dir.getPath());
-            Recognizer spot = new Recognizer(model, 16000f, "[\"neutron\", \"[unk]\"]");
+            Recognizer spot = new Recognizer(model, 16000f, "[\"wake up neutron\", \"neutron\", \"[unk]\"]");
             short[] b = new short[1600];
             ArrayDeque<short[]> recent = new ArrayDeque<>();
             ByteArrayOutputStream clip = null;
@@ -117,10 +125,11 @@ public class NeutronService extends AccessibilityService {
             int quiet = 0, len = 0;
             double floor = 300;
             while (alive) {
-                if (!unlocked() || !(wake || tapped || followUp)
+                if (!unlocked() || !(wake || tapped || followUp || asleep)
                         || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     if (rec != null) { rec.release(); rec = null; }
                     clip = null;
+                    capturing = false;
                     Thread.sleep(300);
                     continue;
                 }
@@ -131,7 +140,7 @@ public class NeutronService extends AccessibilityService {
                 }
                 int n = rec.read(b, 0, b.length);
                 if (n <= 0) { rec.release(); rec = null; Thread.sleep(300); continue; }
-                if (voice.isSpeaking()) { if (clip != null && forced) followUp = true; recent.clear(); clip = null; continue; }
+                if (voice.isSpeaking()) { capturing = false; recent.clear(); clip = null; continue; }
                 short[] chunk = Arrays.copyOf(b, n);
                 double sum = 0;
                 for (short v : chunk) sum += (double) v * v;
@@ -139,11 +148,17 @@ public class NeutronService extends AccessibilityService {
                 if (clip == null) {
                     recent.add(chunk);
                     if (recent.size() > 20) recent.poll();
-                    forced = tapped || followUp;
+                    forced = !asleep && (tapped || followUp);
                     boolean hit = forced;
                     if (!hit) {
                         String heard = spot.acceptWaveForm(chunk, n) ? spot.getResult() : spot.getPartialResult();
-                        hit = heard.contains("neutron");
+                        hit = heard.contains(asleep ? "wake up neutron" : "neutron");
+                        if (hit && asleep) {
+                            spot.reset();
+                            recent.clear();
+                            h.post(() -> setAsleep(false));
+                            continue;
+                        }
                     }
                     if (!hit) { floor = floor * 0.95 + rms * 0.05; continue; }
                     clip = new ByteArrayOutputStream();
@@ -151,14 +166,17 @@ public class NeutronService extends AccessibilityService {
                     tapped = followUp = spoke = false;
                     quiet = len = 0;
                     spot.reset();
+                    capturing = true;
+                    finishNow = false;
                     h.post(() -> paint(true));
                     continue;
                 }
                 add(clip, chunk);
                 len++;
-                if (rms > floor * 2 + 250) { quiet = 0; spoke = true; } else quiet++;
-                if ((spoke && quiet >= 5) || (!spoke && len >= 30) || len >= 100) {
+                if (rms > floor * 1.6 + 180) { quiet = 0; spoke = true; } else quiet++;
+                if (finishNow || (spoke && quiet >= (len < 30 ? 8 : 15)) || (!spoke && len >= 40) || len >= 200) {
                     if (spoke || !forced) send(clip.toByteArray(), forced);
+                    capturing = false;
                     clip = null;
                     recent.clear();
                     h.post(() -> paint(false));
@@ -212,7 +230,8 @@ public class NeutronService extends AccessibilityService {
                     .putShort((short) 1).putShort((short) 1).putInt(16000).putInt(32000)
                     .putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(pcm.length);
                 ByteArrayOutputStream o = new ByteArrayOutputStream();
-                o.write(("--x\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"
+                o.write(("--x\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3\r\n"
+                    + "--x\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nHinglish and Indian English. WhatsApp, Instagram, YouTube, ChatGPT, Gemini.\r\n"
                     + "--x\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n"
                     + "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\n").getBytes());
                 o.write(w.array());
@@ -234,6 +253,7 @@ public class NeutronService extends AccessibilityService {
         int my = turn;
         String before = memo;
         memo = null;
+        List<JSONObject> past = new ArrayList<>(talk);
         new Thread(() -> {
             try {
                 String rules = "You are Neutron, a phone assistant. The user speaks English or Hinglish and speech-to-text may contain mistakes. "
@@ -242,12 +262,14 @@ public class NeutronService extends AccessibilityService {
                     + "tap LABEL | type TEXT | set alarm for H:MM am. 'text', 'message' or 'whatsapp' someone means send. If the user names instagram, facebook, telegram, snapchat or twitter, add ' on APPNAME' after NAME. "
                     + "Write names in English letters. Put a send or call line last. Never do payments or banking. "
                     + "If a detail such as the message text is missing, or the user is just asking or chatting, reply with one line: "
-                    + "say: your short English answer or question. No other words. Examples: "
+                    + "the word say, a colon, and then your real answer in English. In a normal conversation or question, answer naturally "
+                    + "in up to 4 sentences, using the earlier messages. Examples: 'how are you' = say: I am doing great, sir. How are you? "
                     + "'naman ko bolo main aa raha hoon' = send main aa raha hoon to naman. "
                     + "'mummy ko phone lagao' = call mummy. 'light jala do' = torch on. "
                     + "'awaaz badhao' = volume up. 'subah 7 baje utha dena' = set alarm for 7:00 am. "
                     + "'gaane sunao' = open youtube. 'piche jao' = go back. 'chatgpt se recipe pucho' = ask ai recipe. 'biryani ki recipe dhundo' = search biryani recipe. Contact names can be ordinary words such as Will, May or Joy. If it is song lyrics or film dialogue, reply: ignore.";
                 JSONArray msgs = new JSONArray().put(new JSONObject().put("role", "system").put("content", rules));
+                for (JSONObject old : past) msgs.put(old);
                 if (before != null) msgs.put(new JSONObject().put("role", "user").put("content", before));
                 msgs.put(new JSONObject().put("role", "user").put("content", command));
                 JSONObject q = new JSONObject().put("model", "openai/gpt-oss-120b").put("reasoning_effort", "low")
@@ -257,11 +279,16 @@ public class NeutronService extends AccessibilityService {
                 h.post(() -> {
                     if (my != turn) return;
                     if (a.equalsIgnoreCase("ignore")) return;
-                    if (a.toLowerCase(Locale.ROOT).startsWith("say:")) {
-                        String reply = a.substring(4).trim();
+                    try {
+                        talk.add(new JSONObject().put("role", "user").put("content", command));
+                        talk.add(new JSONObject().put("role", "assistant").put("content", a));
+                        while (talk.size() > 10) talk.remove(0);
+                    } catch (JSONException ignored) {}
+                    boolean isSay = a.toLowerCase(Locale.ROOT).startsWith("say:");
+                    if (isSay || !a.toLowerCase(Locale.ROOT).matches("(?s)(open|call|video call|send|ask|search|youtube|torch|volume|go|scroll|tap|type|set)\\b.*")) {
+                        String reply = isSay ? a.substring(4).trim() : a;
                         if (reply.endsWith("?")) {
                             memo = command + " (you asked: " + reply + ")";
-                            followUp = true;
                         }
                         say(reply);
                         return;
@@ -283,6 +310,19 @@ public class NeutronService extends AccessibilityService {
                 h.post(() -> sorry(why));
             }
         }).start();
+    }
+
+    private void setAsleep(boolean sleep) {
+        asleep = sleep;
+        getSharedPreferences("n", MODE_PRIVATE).edit().putBoolean("sleep", sleep).apply();
+        job++;
+        turn++;
+        memo = null;
+        textTo = null;
+        talk.clear();
+        closePanel();
+        logo.setVisibility(sleep ? View.GONE : View.VISIBLE);
+        say(sleep ? "Going to sleep, sir" : "I am awake, sir");
     }
 
     void say(String s) {
@@ -309,6 +349,11 @@ public class NeutronService extends AccessibilityService {
                 return;
             }
         }
+        if (asleep) {
+            if (t.matches(".*\\bwake ?up\\b.*")) setAsleep(false);
+            return;
+        }
+        if (c.matches("(now )?(go to sleep|so ?jao|sleep)( now)?")) { setAsleep(true); return; }
         if (!aiPass) {
             turn++;
             if (memo != null && !c.equals("stop") && !c.equals("cancel")) {
@@ -316,10 +361,10 @@ public class NeutronService extends AccessibilityService {
                 return;
             }
         }
-        if (c.isEmpty()) { followUp = true; say("Yes sir"); return; }
+        if (c.isEmpty()) { say("Yes sir"); return; }
         if (pending != null && c.equals("yes")) { Runnable y = pending; closePanel(); y.run(); return; }
         if (c.equals("no")) { closePanel(); return; }
-        if (c.equals("stop") || c.equals("cancel")) { memo = null; textTo = null; job++; closePanel(); say("Stopped, sir"); return; }
+        if (c.equals("stop") || c.equals("cancel")) { memo = null; textTo = null; talk.clear(); voice.stop(); job++; closePanel(); say("Stopped, sir"); return; }
         if (c.matches(PRIVATE_WORDS)) { sorry("I cannot touch payments or private data."); return; }
         job++;
         closePanel();
@@ -359,7 +404,6 @@ public class NeutronService extends AccessibilityService {
             else {
                 textTo = who;
                 textApp = app;
-                followUp = true;
                 say("What should I send to " + who + ", sir?");
             }
             return;
