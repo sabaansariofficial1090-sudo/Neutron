@@ -7,6 +7,10 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.camera2.CameraManager;
@@ -38,7 +42,7 @@ public class NeutronService extends AccessibilityService {
         ".*\\b(pay|payment|paytm|gpay|phonepe|bank|banking|upi|otp|password|pin|cvv|wallet|photo|photos|gallery|google pay|phone pe|balance|rupees?|rupaye|paise|atm|net ?banking)\\b.*";
     private static final String[] BLOCKED_APPS = {"pay", "paisa", "bank", "upi", "bhim", "wallet",
         "cash", "yono", "sbi", "hdfc", "kotak", "axis", "dreamplug", "photos", "gallery", "phonepe", "mobikwik", "freecharge", "icici",
-        "bajaj", "groww", "zerodha", "upstox", "imobile"};
+        "bajaj", "groww", "zerodha", "upstox", "imobile", "pnb", "canara", "idfc", "indusind"};
     // Tap, type and scroll work ONLY inside these apps
     private static final List<String> SAFE_APPS = Arrays.asList("com.whatsapp", "com.whatsapp.w4b",
         "com.instagram.android", "com.facebook.katana", "com.google.android.youtube",
@@ -46,13 +50,13 @@ public class NeutronService extends AccessibilityService {
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private WindowManager wm;
-    private TextView logo;
+    private Galaxy logo;
     private View panel;
     private TextToSpeech voice;
     private volatile boolean alive = true, wake = true, tapped, followUp, capturing, finishNow;
     private boolean aiPass;
     private String memo, textTo, textApp;
-    private volatile boolean asleep;
+    private volatile boolean asleep, hidden;
     private final List<JSONObject> talk = new ArrayList<>();
     private static final String APPS = "(instagram|insta|facebook|messenger|telegram|snapchat|twitter|whats ?app|what's ?app)";
     private int turn;
@@ -64,11 +68,7 @@ public class NeutronService extends AccessibilityService {
         self = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         voice = new TextToSpeech(this, x -> { if (x == TextToSpeech.SUCCESS) voice.setLanguage(Locale.US); });
-        logo = new TextView(this);
-        logo.setText("N");
-        logo.setTextSize(24);
-        logo.setTextColor(Color.WHITE);
-        logo.setGravity(Gravity.CENTER);
+        logo = new Galaxy(this);
         paint(false);
         logo.setOnClickListener(v -> {
             voice.stop();
@@ -80,13 +80,13 @@ public class NeutronService extends AccessibilityService {
             say(wake ? "Wake mode on" : "Wake mode off");
             return true;
         });
-        WindowManager.LayoutParams p = params(150, 150);
+        WindowManager.LayoutParams p = params(220, 220);
         p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         wm.addView(logo, p);
         asleep = getSharedPreferences("n", MODE_PRIVATE).getBoolean("sleep", false);
         if (asleep) logo.setVisibility(View.GONE);
         new Thread(this::mic).start();
-        Toast.makeText(this, "Neutron v10 ready", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Neutron v12 ready", Toast.LENGTH_LONG).show();
     }
 
     private WindowManager.LayoutParams params(int w, int height) {
@@ -96,10 +96,49 @@ public class NeutronService extends AccessibilityService {
     }
 
     private void paint(boolean active) {
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(active ? 0xFF00BFA5 : 0xCC3949AB);
-        logo.setBackground(d);
+        logo.listening = active;
+        if (!active) logo.busyUntil = System.currentTimeMillis() + 4000;   // thinking
+        logo.invalidate();
+    }
+
+    // A tilted, spinning galaxy: big while listening, thinking or speaking, small otherwise
+    private class Galaxy extends View {
+        boolean listening;
+        long busyUntil;
+        private float size = 0.55f, spin;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Galaxy(Context c) { super(c); }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            boolean big = listening || (voice != null && voice.isSpeaking()) || System.currentTimeMillis() < busyUntil;
+            size += ((big ? 1f : 0.55f) - size) * 0.15f;
+            spin += big ? 0.09f : 0.03f;
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, r = getWidth() / 2f * size;
+            p.setAlpha(255);
+            p.setShader(new RadialGradient(cx, cy, r, new int[]{0xF0101030, 0xC0301060, 0x00000000},
+                new float[]{0f, 0.7f, 1f}, Shader.TileMode.CLAMP));
+            cv.drawCircle(cx, cy, r, p);
+            p.setShader(null);
+            for (int i = 0; i < 150; i++) {
+                float t = (i / 3) / 50f;
+                double angle = spin + t * 5 + (i % 3) * 2.094 + ((i * 37) % 11 - 5) * 0.035;
+                float x = (float) Math.cos(angle) * t, z = (float) Math.sin(angle) * t;
+                float depth = 1f + 0.25f * z, y = z * 0.5f;
+                float sx = cx + (x * 0.94f - y * 0.34f) * r * 0.85f * depth;
+                float sy = cy + (x * 0.34f + y * 0.94f) * r * 0.85f * depth;
+                p.setColor(i % 3 == 0 ? 0xFF7DF9FF : i % 3 == 1 ? 0xFFB388FF : 0xFFFF8AD8);
+                p.setAlpha((int) (170 + 80 * z));
+                cv.drawCircle(sx, sy, (2f + 2.5f * (1 - t)) * size * depth, p);
+            }
+            p.setAlpha(255);
+            p.setShader(new RadialGradient(cx, cy, r * 0.32f, new int[]{0xFFFFFFFF, 0xAA9FA8FF, 0x00000000},
+                null, Shader.TileMode.CLAMP));
+            cv.drawCircle(cx, cy, r * 0.32f, p);
+            p.setShader(null);
+            postInvalidateDelayed(big ? 16 : 40);
+        }
     }
 
     private boolean unlocked() {
@@ -117,7 +156,8 @@ public class NeutronService extends AccessibilityService {
                 new File(dir, ".ok").createNewFile();
             }
             Model model = new Model(dir.getPath());
-            Recognizer spot = new Recognizer(model, 16000f, "[\"wake up neutron\", \"neutron\", \"[unk]\"]");
+            Recognizer spot = new Recognizer(model, 16000f, "[\"wake up neutron\", \"neutron\", \"wake up\", \"wake\", \"up\", \"[unk]\"]");
+            spot.setWords(true);
             short[] b = new short[1600];
             ArrayDeque<short[]> recent = new ArrayDeque<>();
             ByteArrayOutputStream clip = null;
@@ -125,7 +165,7 @@ public class NeutronService extends AccessibilityService {
             int quiet = 0, len = 0;
             double floor = 300;
             while (alive) {
-                if (!unlocked() || !(wake || tapped || followUp || asleep)
+                if (hidden || !unlocked() || !(wake || tapped || followUp || asleep)
                         || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     if (rec != null) { rec.release(); rec = null; }
                     clip = null;
@@ -151,8 +191,9 @@ public class NeutronService extends AccessibilityService {
                     forced = !asleep && (tapped || followUp);
                     boolean hit = forced;
                     if (!hit) {
-                        String heard = spot.acceptWaveForm(chunk, n) ? spot.getResult() : spot.getPartialResult();
-                        hit = heard.contains(asleep ? "wake up neutron" : "neutron");
+                        boolean ended = spot.acceptWaveForm(chunk, n);
+                        if (asleep) hit = ended && wakeLine(spot.getResult());
+                        else hit = (ended ? spot.getResult() : spot.getPartialResult()).contains("neutron");
                         if (hit && asleep) {
                             spot.reset();
                             recent.clear();
@@ -186,6 +227,21 @@ public class NeutronService extends AccessibilityService {
             h.post(() -> say("Sorry sir, the microphone engine stopped."));
         } finally {
             if (rec != null) rec.release();
+        }
+    }
+
+    private static boolean wakeLine(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            if (!o.optString("text").replace("[unk]", "").trim().equals("wake up neutron")) return false;
+            JSONArray words = o.getJSONArray("result");
+            for (int i = 0; i < words.length(); i++) {
+                JSONObject w = words.getJSONObject(i);
+                if (!w.getString("word").equals("[unk]") && w.getDouble("conf") < 0.85) return false;
+            }
+            return true;
+        } catch (JSONException e) {
+            return false;
         }
     }
 
@@ -312,6 +368,14 @@ public class NeutronService extends AccessibilityService {
         }).start();
     }
 
+    private AccessibilityNodeInfo window() {
+        return asleep || hidden ? null : getRootInActiveWindow();
+    }
+
+    private void showLogo() {
+        logo.setVisibility(asleep || hidden ? View.GONE : View.VISIBLE);
+    }
+
     private void setAsleep(boolean sleep) {
         asleep = sleep;
         getSharedPreferences("n", MODE_PRIVATE).edit().putBoolean("sleep", sleep).apply();
@@ -321,11 +385,13 @@ public class NeutronService extends AccessibilityService {
         textTo = null;
         talk.clear();
         closePanel();
-        logo.setVisibility(sleep ? View.GONE : View.VISIBLE);
+        showLogo();
         say(sleep ? "Going to sleep, sir" : "I am awake, sir");
     }
 
     void say(String s) {
+        logo.busyUntil = System.currentTimeMillis() + 1500;
+        logo.invalidate();
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
         voice.speak(s, TextToSpeech.QUEUE_FLUSH, null, "n");
     }
@@ -334,7 +400,7 @@ public class NeutronService extends AccessibilityService {
 
     // ---------- Command engine ----------
     void run(String raw) {
-        if (!unlocked()) return;
+        if (hidden || !unlocked()) return;
         String t = raw.toLowerCase(Locale.ROOT).replaceAll("new ?tron|nutron|neuron", "neutron")
             .replaceAll("[,.!?]", " ").replaceAll("\\s+", " ").trim();
         if (!t.matches(".*\\bneutron\\b.*")) return;
@@ -350,7 +416,7 @@ public class NeutronService extends AccessibilityService {
             }
         }
         if (asleep) {
-            if (t.matches(".*\\bwake ?up\\b.*")) setAsleep(false);
+            if (t.matches(".*\\bwake ?up neutron\\b.*")) setAsleep(false);
             return;
         }
         if (c.matches("(now )?(go to sleep|so ?jao|sleep)( now)?")) { setAsleep(true); return; }
@@ -596,7 +662,7 @@ public class NeutronService extends AccessibilityService {
     private void stage(String pkg, String name, String text, int step, int id, int tries) {
         h.postDelayed(() -> {
             if (id != job) return;
-            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo root = window();
             boolean done = false;
             if (root != null && pkg.contentEquals(root.getPackageName())) {
                 if (sensitive(root)) { sorry("I will not touch this screen."); return; }
@@ -611,7 +677,7 @@ public class NeutronService extends AccessibilityService {
                 } else if (text == null) {
                     if (find(root, "audio call", "voice call", "start audio call", "call") != null) {
                         confirm("Call on this screen? Check the name first.", () -> {
-                            AccessibilityNodeInfo now = getRootInActiveWindow();
+                            AccessibilityNodeInfo now = window();
                             if (now != null && pkg.contentEquals(now.getPackageName()))
                                 click(find(now, "audio call", "voice call", "start audio call", "call"));
                         });
@@ -621,7 +687,7 @@ public class NeutronService extends AccessibilityService {
                     done = fill(editBox(root), text);
                 } else {
                     confirm("Send \"" + text + "\" to this chat? Check the name first.", () -> {
-                        AccessibilityNodeInfo now = getRootInActiveWindow();
+                        AccessibilityNodeInfo now = window();
                         if (now == null || !pkg.contentEquals(now.getPackageName()) || !click(find(now, "send")))
                             sorry("I cannot press send.");
                     });
@@ -690,7 +756,7 @@ public class NeutronService extends AccessibilityService {
     private void pressSend(String text, int id, int tries) {
         h.postDelayed(() -> {
             if (id != job) return;
-            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo root = window();
             if (root != null && "com.whatsapp".contentEquals(root.getPackageName())) {
                 List<AccessibilityNodeInfo> box = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/entry");
                 List<AccessibilityNodeInfo> send = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send");
@@ -717,7 +783,7 @@ public class NeutronService extends AccessibilityService {
     private void pressAiSend(String pkg, int id, int tries) {
         h.postDelayed(() -> {
             if (id != job) return;
-            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo root = window();
             if (root != null && pkg.contentEquals(root.getPackageName())
                     && click(find(root, "send", "send message", "send prompt", "submit"))) say("Sent, sir");
             else if (tries > 0) pressAiSend(pkg, id, tries - 1);
@@ -780,7 +846,7 @@ public class NeutronService extends AccessibilityService {
 
     // ---------- Screen control (never inside private apps) ----------
     private AccessibilityNodeInfo screen() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = window();
         if (root == null || !SAFE_APPS.contains(String.valueOf(root.getPackageName())) || sensitive(root)) {
             sorry("I cannot control this screen.");
             return null;
@@ -866,7 +932,30 @@ public class NeutronService extends AccessibilityService {
         if (panel != null) { wm.removeView(panel); panel = null; }
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+    @Override public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (logo == null || e.getPackageName() == null) return;
+        String pkg = e.getPackageName().toString();
+        String keyboard = String.valueOf(android.provider.Settings.Secure.getString(getContentResolver(), "default_input_method"));
+        if (pkg.equals("android") || pkg.equals("com.android.systemui") || pkg.equals("com.google.android.gms")
+                || keyboard.startsWith(pkg + "/")
+                || (pkg.equals(getPackageName()) && !String.valueOf(e.getClassName()).contains("MainActivity"))) return;
+        String label = "";
+        try {
+            label = getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)).toString();
+        } catch (PackageManager.NameNotFoundException ignored) {}
+        boolean secret = blockedApp((label + " " + pkg).toLowerCase(Locale.ROOT));
+        if (secret == hidden) return;
+        hidden = secret;
+        if (secret) {
+            job++;
+            turn++;
+            memo = null;
+            textTo = null;
+            closePanel();
+            voice.stop();
+        }
+        showLogo();
+    }
     @Override public void onInterrupt() {}
 
     @Override
