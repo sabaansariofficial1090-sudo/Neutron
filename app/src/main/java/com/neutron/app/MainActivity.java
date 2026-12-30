@@ -18,7 +18,7 @@ public class MainActivity extends Activity {
         layout.setPadding(48, 160, 48, 48);
         button("1. Allow mic, contacts and calls", () -> requestPermissions(new String[]{
             Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS,
-            Manifest.permission.CALL_PHONE}, 1));
+            Manifest.permission.CALL_PHONE, Manifest.permission.ANSWER_PHONE_CALLS}, 1));
         button("2. Turn on Neutron in Accessibility",
             () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         EditText key = new EditText(this);
@@ -38,7 +38,15 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Please complete step 2 first", Toast.LENGTH_SHORT).show();
             else NeutronService.self.run(input.getText().toString());
         });
+        button("Turn Neutron ON", () -> send("wake up neutron"));
+        button("Turn Neutron OFF (sleep)", () -> send("neutron go to sleep"));
         setContentView(layout);
+    }
+
+    private void send(String command) {
+        if (NeutronService.self == null)
+            Toast.makeText(this, "Please complete step 2 first", Toast.LENGTH_SHORT).show();
+        else NeutronService.self.run(command);
     }
 
     private void button(String text, Runnable action) {
